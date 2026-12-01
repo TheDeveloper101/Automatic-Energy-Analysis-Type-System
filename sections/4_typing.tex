@@ -154,7 +154,7 @@ q_g(f,\beta) = q_1(f,\beta) + f_g(f)\bigl(q_2 + \m{cost}(\pctx') + \beta\bigr)
 \end{figure}
 A command starts with clock speed $f$. It's typing judgement is $\tctx, \pctx, f \vdash c \Rightarrow \tctx', \pctx', q, f'$ where $q$ is an upper bound on the total cost of $c$, and $f'$ represents an upper bound on the exit clock speed. Since the cost for an embedded system depends on both the power draw and the clock speed, we write $f \cdot q$ to represent the cost of the command scaled by clock speed $f$. We additionally have two more functions used in the rules: \texttt{cost}($\pctx$) sums the cost of each peripheral in scope, and \texttt{cost}($\cdot$) represents the cost of any active outside of the current scope. 
 
-Transition and downgrade statements are treated almost identically. Both require a peripheral and a target state to be passed in. Then, the rule will check that the peripheral is able to perform the transition/downgrade from all possible states it could be in. If so, then the peripheral is updated with the new state. Importantly, a peripheral is only able to transition/downgrade to exactly one state. Notably, a peripheral can be in multiple possible states. in the judgement of the state-changing statements. This is due to branching. The key change with branching is that Heliod performs a pointwise union of each peripheral context that arises from checking $c_1$ and $c_2$. When it comes to function declarations, we have to account for the fact that other peripherals beyond the one passed in as a function parameter can still contribute cost. Each function has a cost summary $q_g(f, \beta)$ and an exit clock summary $f_g(f)$. At a function call, $f$ is the caller’s current clock, and $\beta$ is the unscaled background cost of all peripherals the callee cannot access. The caller checks that the peripheral’s possible states are within the function’s declared input set and uses the declared output set after the call.
+Transition and downgrade statements are treated almost identically. Both require a peripheral and a target state to be passed in. Then, the rule will check that the peripheral is able to perform the transition/downgrade from all possible states it could be in. If so, then the peripheral is updated with the new state. Importantly, a peripheral is only able to transition/downgrade to exactly one state. Notably, a peripheral can be in multiple possible states in the judgement of the state-changing statements. This is due to branching. The key change with branching is that Heliod performs a pointwise union of each peripheral context that arises from checking $c_1$ and $c_2$. When it comes to function declarations, we have to account for the fact that other peripherals beyond the one passed in as a function parameter can still contribute cost. Each function has a cost summary $q_g(f, \beta)$ and an exit clock summary $f_g(f)$. At a function call, $f$ is the caller’s current clock, and $\beta$ is the unscaled background cost of all peripherals the callee cannot access. The caller checks that the peripheral’s possible states are within the function’s declared input set and uses the declared output set after the call.
 
 \subsection{State Inference}
 
@@ -180,9 +180,117 @@ When reporting the cost with state inference, we report using a cost expression 
 \label{fig:cost_expressions}
 \end{figure}
 
-Importantly, we update the peripheral state context to be a map between a peripheral, and it's stack of state variables. State variables are similar to type variables in that they represent unknown states, and we collect constraints on each state variable to then solve for. The top of each peripheral’s stack represents its current state. Earlier variables remain available because previously generated cost expressions can still refer to them. For example, if \(\alpha\) is the current state variable for \(p\), then \(\mathsf{transition}(p,st)\) requires a stable target and adds the constraint \(\alpha\le st\). It pushes a fresh variable \(\alpha'\) with \(\alpha'=st\) and records the transition charge \(C(p:(\alpha,st))\). A downgrade instead requires \(\alpha\hookrightarrow st\) and updates the stack in the same way. The target state is known immediately, so subsequent commands can use \(st\) even while the transition charge still depends on \(\alpha\).
+Importantly, we update the peripheral state context to be a map between a peripheral, and it's stack of state variables. State variables are similar to type variables in that they represent unknown states, and we collect constraints on each state variable to then solve for. The top of each peripheral’s stack represents its current state. Earlier variables remain available because previously generated cost expressions can still refer to them. For example, if $\alpha$ is the current state variable for $p$, then $\mathsf{transition}(p,st)$ requires a stable target and adds the constraint $\alpha\le st$. It pushes a fresh variable $\alpha'$ with $\alpha'=st$ and records the transition charge $C(p:(\alpha,st))$. A downgrade instead requires $\alpha\hookrightarrow st$ and updates the stack in the same way. The target state is known immediately, so subsequent commands can use $st$ even while the transition charge still depends on $\alpha$.
 
-\sai{put in branch and call rule description with state inference}
+We present selected typing rules for state inference in \autoref{fig:state_inference_rules}. 
+\begin{figure}
+\small
+\begin{mathpar}
+    \inferrule*[left=T-If]
+{
+\tctx,\pctx,f \vdash e : \text{bool}, C_e(f) \\
+\tctx,\pctx,\Phi, f \vdash c_1 \rightarrow \tctx_1,\pctx_1,\Phi_1, C_1, f_1 \\
+\tctx,\pctx,\Phi, f \vdash c_2 \rightarrow \tctx_2, \pctx_2, \Phi_2, C_2, f_2 \\
+\tctx^* = \tctx_1 \cap \tctx_2 \\
+\pctx^*, \Phi^* = \pctx_1 \uplus \pctx_2 \\ C^* = \m{max}(C_1(f_1), C_2(f_2)) + C_e + \m{cost}(\pctx) + C(\beta, f) \\ f^* = \max(f_1, f_2)
+}
+{
+\tctx,\pctx,\Phi, f \vdash
+\text{if } e \text{ then } c_1 \text{ else } c_2
+\rightarrow
+\tctx^*, \pctx^*, \Phi^*, C^*, f^*
+}
+
+\inferrule*[left=T-Transition]
+{
+\tctx, \pctx, \Phi \vdash x : \rho \\
+\pctx(x) = \alpha_0 \\ 
+\alpha_1 \text{ fresh} \\
+\Phi' = \Phi \land \alpha_0 \leq st \land \alpha_1 = st \\ \pctx'[x] = \alpha_1 :: \pctx[x] \\ C' = C(x : (\alpha_0, st), f) + \m{cost}(\pctx \setminus x) + C(\beta, f) \\ \text{stable}(st)
+}
+{
+\tctx,\pctx,\Phi, f \vdash \text{transition}(x, st) \rightarrow \tctx,\pctx',\Phi', C', f
+}
+
+\inferrule*[left=T-FunDecl]
+{
+\alpha_i \text{ fresh} \\
+\pctx = p : [\alpha_i], \beta : \text{amb} \\
+\tctx, x : \tau_1, \pctx, \cdot, f \vdash c \rightarrow \tctx_f, \pctx_f,\Phi_f, C, f_f \\
+\pctx_f(p) = \alpha_o \\
+\vec{s_1} = \m{solve}(\Phi_f|_{\alpha_i}) \\ \forall s \in \vec{s_1}, \text{stable}(s) \lor \forall s \in \vec{s_1}, \text{unstable}(s) \\ 
+\vec{s_2} = \m{solve}(\Phi_f|_{\alpha_o}) \\ \forall s \in \vec{s_2}, \text{stable}(s) \\
+ \tctx_f, \pctx_f, f_f \vdash e: \tau_2, C_r(f_f) \\ \tau_f = \tau_1 \rightarrow \tau_2 \\ C_f = C + C_r(f_f) \\ \tctx'' = \tctx[f \mapsto (\tau_f, C_f, \Phi_f|_{\alpha_i}, \vec{s_1}, \vec{s_2}, f_f)]
+}
+{
+\tctx \vdash \text{fn } f(x, p) \ \{c; ret := e\} : \tau_f, \tctx''
+}
+
+\inferrule*[left=T-Call]
+{
+\tctx(g) = \tau_1 \rightarrow \tau_2, C_f, \Phi_f|_{\alpha_i}, \vec{s_1}, \vec{s_2}, f' \\
+\alpha = \pctx(p) \\ 
+\vec{s} = \m{solve}(\Phi_f|_{\alpha_i} \land \Phi|_{\alpha} \land (\alpha_i = \alpha)) \\ \Vec{s} \subseteq \Vec{s_1} \\ 
+\tctx,\pctx, f \vdash e : \tau_1, C_a(f) \\
+\alpha' \text{ fresh} \\
+\pctx'[p] = \alpha' :: \pctx[p] \\
+\Phi' = \Phi \land \alpha \subseteq \vec{s_1} \land \alpha' \subseteq \vec{s_2} \\ C' = C_a(f) + C_f[\alpha \mapsto \Vec{s}][\beta \mapsto \pctx \setminus p]
+}
+{
+\tctx,\pctx,\Phi, f \vdash \text{let } x = g(e, p) \rightarrow \tctx[x : \tau_2],\pctx',\Phi', C', f'
+}
+\end{mathpar}
+    
+    \caption{Selected State Inference Rules}
+    \label{fig:state_inference_rules}
+\end{figure}
+
+The rule for \texttt{transition} and \texttt{downgrade} statements are essentially the same, so we only present the transition rule. As mentioned previously, when performing a transition, we add the constraint $\alpha \leq st$ where $\alpha$ is the current state variable. Then we create a new state variable $\alpha'$ which refers to the state after the transition, and push it to the top of the peripheral's stack, along with adding the constraint $\alpha' = st$. Then the cost expression that is generated is the cost of the transition, along with the relevant background costs. For branching, we simply take the maximum of the two branches, and add the background cost incurred while evaluating the guard. Importantly, peripheral contexts and constraints are joined together. The formal definition is deferred to the appendix, but the intuition is that since we cannot determine statically which branch will be taken, we must always remain in a consistent state. This means both sides of the branch must only modify the peripheral in a way that it will remain consistent regardless of the choice made. For function declarations, we type the body based on the function arguments and provided peripheral $p$, and collect constraints. Then we solve for the necessary states that $p$ must be in for the body to be well-typed, as well as solve for the states that $p$ will be in after the function completes. Since a function can be called in a context where peripherals beyond $p$ are active, we must also consider the background cost of any such peripherals as well. Once the function has been checked, we store the cost of the funciton, it's type and importantly the constraints on $p$. These constraints are necessary for checking function calls. At a function call, we combine the function body constraints with any constraints $p$ has accumulated thus far during typechecking, and then solve for everything together and ensure that the states the peripheral is in is consistent with what the function expects. Additionally, we plug in the known peripherals for the background cost of the function. 
 
 \subsection{Asynchronous Peripheral Support}
 
+To support asynchronous peripherals, we extend our language to include two new commands. 
+
+\[
+\begin{array}{lcll}
+\text{Commands: }c & \bnfdef & \dots \\ 
+  & \bnfalt &\text{let } tid = \text{async}(p) \ \{c\} & \text{(async peripheral operation)} \\ & \bnfalt & \text{await } tid \text{ timeout } \{c_\text{fb}\} & \text{(await)} 
+\end{array}
+\]
+
+We model asynchronous peripheral operations using an async/await syntax. An async call represents the asynchronous operation that a peripheral will perform. The await will block the main execution thread until either the asynchronous task successfully completes or a timeout is triggered, in which case the asynchronous task is discarded and a fall-back routine is executed instead. We chose this syntax as it allows for accurate modeling of the hardware-software concurrency exhibited by asynchronous peripherals. In order to provide accurate bounds for the cost of this asynchronous operation, we need to have an overall bound on the runtime of the task. While this might seem like a strong restriction, deriving timeout bounds for asynchronous tasks is possible and commonly done in prior WCEC works. \cite{woca}. \sai{im pretty sure other ones do this as well i just dont remember off the top of my head.} 
+
+Since asynchronous peripherals are controlled by hardware, their state can be changed without specifying software. We follow Abacus and separate such states as \textit{unstable} states, meaning there is at least one hardware-controlled transition from the state. Otherwise if all transitions to and from the state are controlled by software, it is considered \textit{stable}. Since the hardware could potentially produce additional transitions to the peripheral state, we introduce a new function \texttt{HWReach($st$)} which calculates the set of hardware reachable states a peripheral can be in from a starting state $st$. For standard transition/downgrade commands, we require the target to be stable to have accurate cost accounting. We define an unstable variant of both transition and downgrade to accurately account for the cost of transitioning into an unstable state. We present checking versions of the typing rules for both new constructs as well as the unstable state variant of transition statements in \autoref{fig:async_rules}. We defer the state inference versions to the appendix. 
+
+\begin{figure}
+    \small
+    \begin{mathpar}
+        \inferrule*[left=T-AsyncFun]
+{
+\pctx(p) = \Vec{s_i} \\ \forall st \in \Vec{s_i}, \text{unstable}(st) \\ \tctx, p: \Vec{s_i}, f \vdash c \rightarrow \tctx', p : \Vec{s_o}, q_a, f_a \\ \forall st \in \Vec{s_o}, \text{stable}(st) \\ \pctx'(p) = \m{cap}(\Vec{s_i}, tid)\\ q_s = \m{cost}(\text{async spawn}) + \m{cost}(\pctx \setminus p) + \m{cost}(\cdot) \\ tid \text{ fresh}
+}
+{
+ \tctx, \pctx, f \vdash \text{let } tid = \text{async}(p)\ \{c\} : \text{unit} \Rightarrow \tctx[tid : (p: \Vec{s_o}, q_a, f_a)], \pctx', q_s, f
+}
+
+\inferrule*[left=T-Await-Timeout]
+{
+\tctx(tid) = (p: \Vec{s_o}, q_a, f_a) \\ \pctx(p) = \m{cap}(\Vec{s_i}, tid') \\ tid' = tid \\ \tctx, \pctx[p: \Vec{s_i}], f \vdash c_{fb} \rightarrow \tctx_{fb}, \pctx_{fb}, f_{fb}, q_{fb} \\ \pctx_{fb}(p) = \Vec{s_{fb}} \\  \forall s \in \Vec{s_{fb}}, \text{stable}(s) \\ q_t = n * (\m{cost}(\pctx \setminus p) + \m{cost}(\cdot) + C_{\text{unstable}}(p : \Vec{s_i})) \\ q = \max(q_a, q_{fb} + q_t) \\ \pctx'' = \pctx[p : \Vec{s_{fb}} \cup \Vec{s_o}] \\ \tctx' = (\tctx \cup \tctx_{fb}) \setminus tid \\ n > 0
+}
+{
+\tctx, \pctx, f \vdash \text{await } tid \text{ timeout[n]} \ \{c_\text{fb}\} \rightarrow \tctx', \pctx'', q, \max(f, f_a, f_\text{fb})
+}
+
+\inferrule*[left=T-Transition-Unstable]
+{
+\tctx, \pctx \vdash x : \rho \\ \text{unstable}(st) \\ \pctx(x) = \Vec{s} \\ \forall st' \in \Vec{s}, st' \leq st \\ \Vec{st^+} = st \cup \text{HWReach}(st) \\ \pctx'[x] = \Vec{st^+} \\ q = \max(\m{cost}(st', st^+)) + \m{cost}(\pctx \setminus x) + \m{cost}(\cdot)
+}
+{
+\tctx, \pctx, f \vdash \text{transition}(x, st) \rightarrow \tctx, \pctx', q, f
+}
+    \end{mathpar}
+    \caption{Async Typing Rules}
+    \label{fig:async_rules}
+\end{figure}
+
+The key things to note about asynchronous operations is that they are \textit{peripheral-capturing}. We represent this by creating a $tid$ to represent a concurrent computation, and having it remove the peripheral from scope. \sai{talk about unstable states and cost accounting}
