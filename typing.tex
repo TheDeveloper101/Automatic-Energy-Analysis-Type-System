@@ -195,10 +195,22 @@ We treat cost expressions as symbolic undetermined expressions. We have the foll
 }
 
 \inferrule*[left=Stack Join] 
-{ \pi = \m{prefix}(\pctx_1[p], \pctx_2[p]) \\ \pctx_1[p] = \alpha_1 :: \sigma_1 :: \pi \\ \pctx_2[p] = \alpha_2 :: \sigma_2 :: \pi \\ \alpha' \text{ fresh} \\ \Phi' = (\Phi_1 \land \Phi_2) \land  (\alpha' = \alpha_1 \lor \alpha_2 ) \\ \pctx'[p] = \alpha' :: \sigma_1 :: \sigma_2 :: \pi
+{ \pi = \m{prefix}(\pctx_1[p], \pctx_2[p]) \\ \pctx_1[p] = \alpha_1 :: \sigma_1 :: \pi \\ \pctx_2[p] = \alpha_2 :: \sigma_2 :: \pi \\ \alpha' \text{ fresh} \\ \Phi' = (\Phi_1 \land \Phi_2) \land  (\alpha' = \alpha_1 \lor \alpha' = \alpha_2 ) \\ \pctx'[p] = \alpha' :: \sigma_1 :: \sigma_2 :: \pi
 } 
 { \Phi_1, \Phi_2 \vdash \pctx_1[p] \uplus \pctx_2[p] = \pctx'[p], \Phi' 
 }
+
+\inferrule*[left=Stack Join-Unchanged]
+{ \pi = \m{prefix}(\pctx_1[p],\pctx_2[p]) \\ \pctx_1[p] = \alpha_1 :: \sigma_1 :: \pi \\
+\pctx_2[p] = \pi \\ \alpha_2 = \m{top}(\pi) \\ \alpha' \text{ fresh} \\
+\Phi' = (\Phi_1 \land \Phi_2) \land (\alpha' = \alpha_1 \lor \alpha' = \alpha_2) \\
+\pctx'[p] = \alpha' :: \sigma_1 :: \pi
+}
+{ \Phi_1, \Phi_2 \vdash \pctx_1[p] \uplus \pctx_2[p] = \pctx'[p], \Phi' }
+
+\inferrule*[left=Stack Join-Identical]
+{ \pctx_1[p] = \pctx_2[p] = \pi }
+{ \Phi_1, \Phi_2 \vdash \pctx_1[p] \uplus \pctx_2[p] = \pi, \Phi_1 \land \Phi_2 }
 
 \inferrule*[left=Empty]
 {  }
@@ -216,39 +228,94 @@ We treat cost expressions as symbolic undetermined expressions. We have the foll
 
 \inferrule*[left=Captured]
 {\pctx_1[p] = \m{cap}(\sigma, tid) \\ \pctx_2[p] = \m{cap}(\sigma, tid)}
-{\Phi_1, \Phi_2 \vdash \pctx_1[p] \uplus \pctx_2[p] = \m{cap}(\sigma, tid), \cdot}
+{\Phi_1, \Phi_2 \vdash \pctx_1[p] \uplus \pctx_2[p] = \m{cap}(\sigma, tid), \Phi_1 \land \Phi_2}
 \end{mathpar}
 
-We want to model hardware-software concurrency as well. Following the lead of Abacus, we define transient states, which are states that represent when our peripheral is performing actions via hardware-initiated behavior (like interrupts). We update our language constructs in the following ways. First, we define the predicates unstable($st$) and stable($st$) to specify when a state is either transient or stable. In more concrete terms, a state is transient if there is at least one \textbf{outgoing} transition that is hardware-initiated. To represent the concurrent behavior, we use an async/await syntax. We use capturing semantics to represent the idea that the peripheral is now executing concurrently and is not accessible to software. When we initiate an async call, the peripheral must be in a transient state, which is only possible from a software initiated transition. In order to model that transition into a transient state, we update the state inference constraint such that the new state must be a subset of $\{st\} \cup \text{HWReach}(st)$. What this means is that it must be a subset of the set of all reachable transient states from the state that is transitioned to. HWReach($st$) for a stable state $st$ is the empty set. When we typecheck an async command, we first solve for the input states and make sure the peripheral is in a transient state, then we typecheck the body of the asynchronous function - which represents the commands that are executed while in the transient state. Finally, we enforce that once the function is finished, the peripheral must transition back to a stable state. We then use the await construct to block execution until the thread has completed. However, blocking indefinitely would prevent us from being able to assign cost bounds to programs, as they can take abritrarily long periods of time. To get around this, we require that an await statement also includes a timeout and a fallback codeblock that executes once the timeout triggers. We then take the max cost of either triggering the timeout or completing execution. Finally, because a peripheral can now be in either a set of transient states, or a set of stable states, we require that a peripheral cannot be in a set of mixed states, i.e. both transient and stable. This means that anytime we check the state of a peripheral, it must either be all transient or all stable. Finally, we introduce $C_\text{unstable}(p : \alpha)$ as a new cost, which represents $\m{max}_{s \in st \cup \text{HWReach(}st\text{)}}(C(p : s))$ where $st$ = $\m{solve}(\alpha)$. We extend our language's commands to include the following:
+We model hardware-software concurrency using \texttt{async} and \texttt{await}. A state is \textit{unstable} if hardware can initiate a transition out of it, and \textit{stable} otherwise. We write $\m{HWClose}(S)$ for $S$ together with all states reachable from $S$ by any number of hardware transitions. We extend our commands as follows.
 \[
 \begin{array}{lcll}
-\text{Commands: }c & \bnfdef & \dots \\ 
-  & \bnfalt &\text{let } tid = \text{async}(p) \ \{c\} & \text{(async peripheral operation)} \\ & \bnfalt & \text{await } tid \text{ timeout } \{c_\text{fb}\} & \text{(await)} 
+\text{Commands: }c & \bnfdef & \dots \\
+  & \bnfalt &\text{let } tid = \text{async}(p) \ \{c\} & \text{(async peripheral operation)} \\
+  & \bnfalt &\text{await } tid \text{ timeout}[n] \ \{c_\text{fb}\} & \text{(await)}
 \end{array}
 \]
 
+When we typecheck the asynchronous body, we start with just the current state variable $\alpha_i$ of $p$. The resulting stack $\sigma_a$ records the states visited by the body, including the entry and exit states. We include intermediate states visited on either branch and within function calls, even when a call restores the original state. We write
+\[
+\m{Visited}(\sigma_a,\Phi_a) =
+\m{HWClose}\left(\bigcup_{\alpha \in \sigma_a}\m{solve}(\Phi_a|_\alpha)\right).
+\]
+At spawn we save the current state variable of each other peripheral $x$ in $M_{tid}(x)$. At await we use $\m{since}$ to recover the portion of its stack up to and including this variable. Including the saved variable accounts for peripherals that never change state. Since $\m{prefix}$ preserves the common history, the saved variable remains in both branches' joined stack even when only one branch changes $x$.
+\[
+\begin{aligned}
+\m{since}(\alpha :: \sigma,\alpha) &= [\alpha] \\
+\m{since}(\alpha' :: \sigma,\alpha) &= \alpha' :: \m{since}(\sigma,\alpha)
+    \qquad \alpha' \neq \alpha \\
+\Vec{s_x} &= \m{Visited}(\m{since}(\m{stack}(\pctx(x)),M_{tid}(x)),\Phi) \\
+\m{cost}_{tid}(\pctx,\Phi,M_{tid}) &=
+    \sum_{x \in \dom(M_{tid})} \max_{st \in \Vec{s_x}} C(x:st)
+\end{aligned}
+\]
+Here $\m{stack}(\sigma)=\sigma$ and $\m{stack}(\m{cap}(\sigma,tid))=\sigma$. While $p$ is captured, only the asynchronous body can use it. We push a fresh variable $\alpha_c$ representing all states the body may visit onto the caller's stack. Its maximum background cost contributes to $\m{cost}(\pctx)$. Other threads can save $\alpha_c$ at spawn, so we keep it in the history when $p$ is released. We use $\m{cost}(\cdot)=\beta$ for the unscaled ambient cost.
+
 \begin{mathpar}
     \inferrule*[left=T-AsyncFun]
-    { \pctx(p) = \alpha_i \\ \Vec{s_i} = \text{solve}(\Phi|_{\alpha_i}) \\ \forall st \in \vec{s_i}, \text{unstable}(st) \\ \tctx, p : [\alpha_i], \Phi|_p, f \vdash c \rightarrow \tctx_a, p : [\alpha_o], \Phi_a, C'_a, f_a \\ C_a = C'_a[\beta \mapsto \pctx \setminus p] \\ \Vec{s_o} = \text{solve}(\Phi_a|_{\alpha_o}) \\ \forall st \in \vec{s_o},\ \text{stable}(st) \\ \pctx'(p) = \m{cap}([\alpha_i], tid) \\ \Phi' = \Phi \setminus \Phi|_p \\ C' =  C_\text{async spawn} + \m{cost}(\pctx \setminus p) + \m{cost}(\cdot) \\ tid \text{ fresh}
+    { \pctx(p) = \alpha_i :: \sigma \\ tid,\alpha_c,\beta_{tid} \text{ fresh} \\
+    \Vec{s_i} = \m{solve}(\Phi|_{\alpha_i}) \\ \m{HWClose}(\Vec{s_i}) = \Vec{s_i} \\
+    \forall st \in \Vec{s_i}, \text{unstable}(st) \\ \m{frozen}(c) \\
+    \tctx_0, p : [\alpha_i], \Phi|_p, f \vdash c \rightarrow \tctx_a, p : \sigma_a, \Phi_a, C_a, f \\
+    \alpha_o = \m{top}(\sigma_a) \\ \Vec{s_o} = \m{solve}(\Phi_a|_{\alpha_o}) \\
+    \forall st \in \Vec{s_o}, \text{stable}(st) \\
+    M_{tid} = \{x \mapsto \m{top}(\m{stack}(\pctx(x))) \mid x \in \dom(\pctx) \setminus \{p\}\} \\
+    \pctx' = \pctx[p : \m{cap}(\alpha_c :: \pctx[p],tid)] \\
+    \Phi' = \Phi \land \Phi_a \land \alpha_c = \m{Visited}(\sigma_a,\Phi_a) \\
+    C_s = \max_{st \in \Vec{s_i}} C_{\text{spawn}}(p,st,f) \\
+    C' = C_s + f(\m{cost}(\pctx \setminus p) + \beta) + C_a[\beta \mapsto \beta + \beta_{tid}]
     }
-    { \tctx, \pctx, \Phi, f \vdash \text{let } tid = \text{async}(p)\ \{c\} \rightarrow \tctx[tid : (p : [\alpha_o] :: \sigma, \Phi|_p, \Phi_a, C_a, f_a)], \pctx', \Phi', C', f
+    { \tctx, \pctx, \Phi, f \vdash \text{let } tid = \text{async}(p)\ \{c\} \rightarrow
+    \tctx[tid : (p,\alpha_o,M_{tid},\beta_{tid})], \pctx', \Phi', C', f
     }
-    
-    \inferrule*[left=T-Await-Timeout]
-    {\tctx(tid) = (p :[\alpha_o] :: \sigma, \Phi|_p, \Phi_a, C_a, f_a) \\ \pctx(p) = \m{cap}([\alpha_i], tid') \\ tid' = tid \\ \tctx, \pctx, p : [\alpha_i] :: \sigma, \Phi \land \Phi|_p, f \vdash c_\text{fb} \rightarrow \tctx_\text{fb}, \pctx_\text{fb}, \Phi_\text{fb}, C_\text{fb}, f_\text{fb} \\ \Vec{s_\text{fb}} = \text{solve}(\Phi_\text{fb}|_p) \\ \forall st \in \vec{s_\text{fb}}, \text{stable}(st) \\ C_\text{timeout} = n *  (C_\text{unstable}(p : \alpha_i) + \m{cost}(\pctx \setminus p) + \m{cost}(\cdot)) \\ C_\text{await timeout} = C_\text{timeout}(f) + C_\text{fb}(f_\text{fb}) \\ C' = \max(C_a(f_a), C_\text{await timeout}) \\ \pctx_r = \pctx[ p : [\alpha_o]] \\ \pctx'', \Phi'' = \pctx_r \uplus \pctx_\text{fb} \\ \tctx' = (\tctx \cup \tctx_{fb}) \setminus tid \\ n > 0
-    }
-    { \tctx, \pctx, \Phi, f \vdash \text{await } tid \text{ timeout[n]} \ \{c_\text{fb}\} \rightarrow \tctx', \pctx'', \Phi'', C', \max(f, f_a, f_\text{fb})
-    }
+\end{mathpar}
 
+Here $\tctx_0$ contains the caller's variables and function signatures, excluding pending threads. We write $\m{frozen}(c)$ when neither $c$ nor any function it calls changes the clock or spawns a thread. While a thread is pending, the caller cannot change the clock and may only call frozen functions. The program must await all spawned threads before it terminates.
+
+We charge the body at spawn since it may perform work even if the operation times out. We leave the background cost $\beta_{tid}$ of the other peripherals symbolic until await. We add $\beta_{tid} \geq \epsilon$ to the constraint grammar. Each await contributes a lower bound computed from the stacks before checking the fallback. We retain these constraints from both branches and instantiate $\beta_{tid}$ with the maximum of the lower bounds for this spawn.
+
+\begin{mathpar}
+    \inferrule*[left=T-Await-Timeout]
+    { \tctx(tid) = (p,\alpha_o,M_{tid},\beta_{tid}) \\ \pctx(p) = \m{cap}(\alpha_c :: \sigma,tid) \\ n > 0 \\
+    \Vec{s_a} = \m{solve}(\Phi|_{\alpha_c}) \\ \alpha_t \text{ fresh} \\
+    \tctx_0 = \tctx \setminus tid \\ \pctx_r = \pctx[p : \alpha_o :: \alpha_c :: \sigma] \\
+    \pctx_t = \pctx[p : \alpha_t :: \alpha_c :: \sigma] \\ \Phi_t = \Phi \land \alpha_t = \Vec{s_a} \\
+    \tctx_0, \pctx_t, \Phi_t, f \vdash c_\text{fb} \rightarrow \tctx_\text{fb}, \pctx_\text{fb}, \Phi_\text{fb}, C_\text{fb}, f_\text{fb} \\
+    \m{sameThreads}(\tctx_0,\tctx_\text{fb}) \\
+    \alpha_\text{fb} = \m{top}(\pctx_\text{fb}(p)) \\
+    \forall st \in \m{solve}(\Phi_\text{fb}|_{\alpha_\text{fb}}), \text{stable}(st) \\
+    C_\text{timeout} = (n+f)(\m{cost}(\pctx) + \beta) \\ C' = C_\text{timeout} + C_\text{fb} \\
+    \Phi,\Phi_\text{fb},\cdot \vdash \pctx_r \uplus \pctx_\text{fb} = \pctx'',\Phi_r \\
+    \Phi'' = \Phi_r \land \beta_{tid} \geq \m{cost}_{tid}(\pctx,\Phi,M_{tid}) \\
+    \tctx' = \tctx_0 \cap \tctx_\text{fb}
+    }
+    { \tctx, \pctx, \Phi, f \vdash \text{await } tid \text{ timeout}[n] \ \{c_\text{fb}\} \rightarrow
+    \tctx', \pctx'', \Phi'', C', \max(f, f_\text{fb})
+    }
+\end{mathpar}
+
+The last waiting step may exceed the timeout by up to one tick of duration $f$. We therefore charge $n+f$ times the background cost, including the captured peripheral. The fallback starts at clock $f$ and must be valid from every state in $\Vec{s_a}$. On success we restore the body's exit variable $\alpha_o$ above $\alpha_c$. We join this context with the fallback's output and keep the variables available on both paths. As with branching, $\m{sameThreads}$ requires the same pending threads with the same captures and saved variables on both paths.
+
+\begin{mathpar}
     \inferrule*[left=T-Transition-Unstable]
-    { \tctx, \pctx, \Phi \vdash x : \rho \\ \text{unstable}(st) \\ \pctx(x) = \alpha_0 \\ \alpha_1 \text{ fresh} \\ \Vec{st}^+ = st \cup \text{HWReach}(st) \\ \Phi' = \Phi \land \alpha_0 \leq st \land \alpha_1 \subseteq \Vec{st}^+ \\ \pctx'[x] = \alpha_1 :: \pctx[x] \\ C' = C(p : (\alpha_0, st), f) + \m{cost}(\pctx \setminus p) + \m{cost}(\cdot)
+    { \tctx, \pctx, \Phi \vdash x : \rho \\ \text{unstable}(st) \\ \pctx(x) = \alpha_0 :: \sigma \\
+    \alpha_1 \text{ fresh} \\ \Vec{st}^+ = \m{HWClose}(\{st\}) \\
+    \Phi' = \Phi \land \alpha_0 \leq st \land \alpha_1 = \Vec{st}^+ \\
+    \pctx'[x] = \alpha_1 :: \pctx[x] \\
+    C' = C(x : (\alpha_0, st), f) + f(\m{cost}(\pctx \setminus x) + \beta)
     }
     { \tctx, \pctx, \Phi, f \vdash \text{transition}(x, st) \rightarrow \tctx, \pctx', \Phi', C', f
     }
 \end{mathpar}
 
-For asynchronous commands, once we perform the typechecking, we notably store the $tid$ of the concurrent thread along with the peripheral's state variable stack both before and after the function has typechecked. This is specifically for typechecking the await command, where where the state stack prior to the asynchronous function is used to typecheck the fallback command. The stack obtained after typechecking the fallback command is then merged with the stack obtained from executing the asynchronous function. 
-
+We charge the transition to the requested state $st$ from the most expensive possible source state. The new state variable includes any further states that hardware can reach before the next command.
 
 We represent the machine state as a tuple $\Sigma ::= (M, P, C, S, K, T)$ where $M$ is the memory mapping variables to values, $T$ is the thread pool to spawn new threads, $C$ is the stack of frames executing, $S$ is the map of peripherals to their state, $K$ is the current system clock, and $T$ is the current time spent executing the program. $P$ maps handles to a tuple $(p, c)$ which is the peripheral $p$ and the commands being executed.  The clock acts as a modifier to the amount of time that passes when a command is executed. The operational semantic rules for commands take the following form: \fbox{$\Sigma \rightarrow \Sigma'$}
 
@@ -666,7 +733,7 @@ We have the following additional inference contexts:
 \[
 \begin{array}{lcll}
      \textit{Constraints} & \Phi & \bnfdef & \varphi, \Phi \bnfalt \cdot  \\
-    \textit{State Constraints} & \varphi & \bnfdef & \alpha = \Vec{st} \bnfalt \alpha \leq st \bnfalt \alpha \hookrightarrow st \bnfalt \alpha \subseteq \Vec{st} \bnfalt \varphi_1 \wedge \varphi_2 \bnfalt \varphi_1 \vee \varphi_2 \\
+    \textit{Constraints} & \varphi & \bnfdef & \alpha = \Vec{st} \bnfalt \alpha \leq st \bnfalt \alpha \hookrightarrow st \bnfalt \alpha \subseteq \Vec{st} \bnfalt \varphi_1 \wedge \varphi_2 \bnfalt \varphi_1 \vee \varphi_2 \bnfalt \beta_{tid} \geq \epsilon \\
     \textit{Peripheral State Context} & A & \bnfdef & p : [\alpha], A \bnfalt \cdot
 \end{array}
 \]

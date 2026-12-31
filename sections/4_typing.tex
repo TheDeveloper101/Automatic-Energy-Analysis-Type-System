@@ -216,10 +216,10 @@ Importantly, we update the peripheral state context to be a map between a periph
 \alpha_i \text{ fresh} \\
 \pctx = p : [\alpha_i], \beta : \text{amb} \\
 \tctx, x : \tau_1, \pctx, \cdot, f \vdash c \rightarrow \tctx_f, \pctx_f,\Phi_f, C, f_f \\
-\pctx_f(p) = \alpha_o \\
+\pctx_f(p) = H_f \mathbin{+\!\!+} [\alpha_i] \\ \alpha_o = \m{top}(\pctx_f(p)) \\
 \vec{s_1} = \m{solve}(\Phi_f|_{\alpha_i}) \\ \forall s \in \vec{s_1}, \text{stable}(s) \lor \forall s \in \vec{s_1}, \text{unstable}(s) \\ 
 \vec{s_2} = \m{solve}(\Phi_f|_{\alpha_o}) \\ \forall s \in \vec{s_2}, \text{stable}(s) \\
- \tctx_f, \pctx_f, f_f \vdash e: \tau_2, C_r(f_f) \\ \tau_f = \tau_1 \rightarrow \tau_2 \\ C_f = C + C_r(f_f) \\ \tctx'' = \tctx[f \mapsto (\tau_f, C_f, \Phi_f|_{\alpha_i}, \vec{s_1}, \vec{s_2}, f_f)]
+ \tctx_f, \pctx_f, f_f \vdash e: \tau_2, C_r(f_f) \\ \tau_f = \tau_1 \rightarrow \tau_2 \\ C_f = C + C_r(f_f) \\ \tctx'' = \tctx[f \mapsto (\tau_f, C_f, \Phi_f, H_f, \alpha_i, \vec{s_1}, \vec{s_2}, f_f)]
 }
 {
 \tctx \vdash \text{fn } f(x, p) \ \{c; ret := e\} : \tau_f, \tctx''
@@ -227,13 +227,13 @@ Importantly, we update the peripheral state context to be a map between a periph
 
 \inferrule*[left=T-Call]
 {
-\tctx(g) = \tau_1 \rightarrow \tau_2, C_f, \Phi_f|_{\alpha_i}, \vec{s_1}, \vec{s_2}, f' \\
-\alpha = \pctx(p) \\ 
+\tctx(g) = \tau_1 \rightarrow \tau_2, C_f, \Phi_f, H_f, \alpha_i, \vec{s_1}, \vec{s_2}, f' \\
+\alpha = \m{top}(\pctx(p)) \\
 \vec{s} = \m{solve}(\Phi_f|_{\alpha_i} \land \Phi|_{\alpha} \land (\alpha_i = \alpha)) \\ \Vec{s} \subseteq \Vec{s_1} \\ 
 \tctx,\pctx, f \vdash e : \tau_1, C_a(f) \\
-\alpha' \text{ fresh} \\
-\pctx'[p] = \alpha' :: \pctx[p] \\
-\Phi' = \Phi \land \alpha \subseteq \vec{s_1} \land \alpha' \subseteq \vec{s_2} \\ C' = C_a(f) + C_f[\alpha \mapsto \Vec{s}][\beta \mapsto \pctx \setminus p]
+\pctx'[p] = H_f[\alpha_i \mapsto \alpha] \mathbin{+\!\!+} \pctx[p] \\
+\Phi' = \Phi \land \Phi_f[\alpha_i \mapsto \alpha] \land \alpha \subseteq \vec{s_1} \\
+C' = C_a(f) + C_f[\alpha_i \mapsto \Vec{s}][\beta \mapsto \pctx \setminus p]
 }
 {
 \tctx,\pctx,\Phi, f \vdash \text{let } x = g(e, p) \rightarrow \tctx[x : \tau_2],\pctx',\Phi', C', f'
@@ -244,7 +244,9 @@ Importantly, we update the peripheral state context to be a map between a periph
     \label{fig:state_inference_rules}
 \end{figure}
 
-We present selected typing rules for state inference in \autoref{fig:state_inference_rules}. The rule for \texttt{transition} and \texttt{downgrade} statements are essentially the same, so we only present the transition rule. As mentioned previously, when performing a transition, we add the constraint $\alpha \leq st$ where $\alpha$ is the current state variable. Then we create a new state variable $\alpha'$ which refers to the state after the transition, and push it to the top of the peripheral's stack, along with adding the constraint $\alpha' = st$. Then the cost expression that is generated is the cost of the transition, along with the relevant background costs. For branching, we simply take the maximum of the two branches, and add the background cost incurred while evaluating the guard. Importantly, peripheral contexts and constraints are joined together. The formal definition is deferred to the appendix, but the intuition is that since we cannot determine statically which branch will be taken, we must always remain in a consistent state. This means both sides of the branch must only modify the peripheral in a way that it will remain consistent regardless of the choice made. For function declarations, we type the body based on the function arguments and provided peripheral $p$, and collect constraints. Then we solve for the necessary states that $p$ must be in for the body to be well-typed, as well as solve for the states that $p$ will be in after the function completes. Since a function can be called in a context where peripherals beyond $p$ are active, we must also consider the background cost of any such peripherals as well. Once the function has been checked, we store the cost of the funciton, it's type and importantly the constraints on $p$. These constraints are necessary for checking function calls. At a function call, we combine the function body constraints with any constraints $p$ has accumulated thus far during typechecking, and then solve for everything together and ensure that the states the peripheral is in is consistent with what the function expects. Additionally, we plug in the known peripherals for the background cost of the function. 
+We present selected typing rules for state inference in \autoref{fig:state_inference_rules}. The rule for \texttt{transition} and \texttt{downgrade} statements are essentially the same, so we only present the transition rule. As mentioned previously, when performing a transition, we add the constraint $\alpha \leq st$ where $\alpha$ is the current state variable. Then we create a new state variable $\alpha'$ which refers to the state after the transition, and push it to the top of the peripheral's stack, along with adding the constraint $\alpha' = st$. Then the cost expression that is generated is the cost of the transition, along with the relevant background costs. For branching, we simply take the maximum of the two branches, and add the background cost incurred while evaluating the guard. Importantly, peripheral contexts and constraints are joined together. The formal definition is deferred to the appendix, but the intuition is that since we cannot determine statically which branch will be taken, we must always remain in a consistent state. This means both sides of the branch must only modify the peripheral in a way that it will remain consistent regardless of the choice made. For function declarations, we type the body based on the function arguments and provided peripheral $p$, and collect constraints. Then we solve for the necessary states that $p$ must be in for the body to be well-typed, as well as solve for the states that $p$ will be in after the function completes. Since a function can be called in a context where peripherals beyond $p$ are active, we must also consider the background cost of any such peripherals as well. We store the function's type, cost, and clock summary along with its input and output states, the constraints $\Phi_f$, and the stack of state variables $H_f$ pushed during the call. Here, $+\!\!+$ denotes stack concatenation with the top of the stack on the left. We leave the entry variable $\alpha_i$ out of $H_f$ since the caller already has an entry for this state.
+
+At each function call, we use a fresh copy of the state variables in the function summary, renaming them consistently throughout the stack, constraints, and cost expression. We substitute the caller's current state variable $\alpha$ for $\alpha_i$ in the stack and constraints, and prepend $H_f$ to the caller's stack. For example, in \autoref{fig:concretization-and-inference}, the call to \texttt{log\_data} adds $[\texttt{Off} :: \texttt{Measure}]$ to $[\texttt{Idle} :: \texttt{Off}]$, preserving the intermediate \texttt{Measure} state. If the function makes no state changes, $H_f$ is empty and the caller's stack is unchanged. We use the states inferred at the call site and the other peripherals in scope to instantiate the function's cost.
 
 \subsection{Asynchronous Peripheral Support}
 
@@ -265,28 +267,49 @@ Since asynchronous peripherals are controlled by hardware, their state can be ch
     \small
     \begin{mathpar}
         \inferrule*[left=T-AsyncFun]
-{
-\pctx(p) = \Vec{s_i} \\ \forall st \in \Vec{s_i}, \text{unstable}(st) \\ \tctx, p: \Vec{s_i}, f \vdash c \rightarrow \tctx', p : \Vec{s_o}, q_a, f_a \\ \forall st \in \Vec{s_o}, \text{stable}(st) \\ \pctx'(p) = \m{cap}(\Vec{s_i}, tid)\\ q_s = \m{cost}(\text{async spawn}) + \m{cost}(\pctx \setminus p) + \m{cost}(\cdot) \\ tid \text{ fresh}
-}
-{
- \tctx, \pctx, f \vdash \text{let } tid = \text{async}(p)\ \{c\} : \text{unit} \Rightarrow \tctx[tid : (p: \Vec{s_o}, q_a, f_a)], \pctx', q_s, f
-}
+    { \pctx(p) = \alpha_i :: \sigma \\ tid,\alpha_c,\beta_{tid} \text{ fresh} \\
+    \Vec{s_i} = \m{solve}(\Phi|_{\alpha_i}) \\ \m{HWClose}(\Vec{s_i}) = \Vec{s_i} \\
+    \forall st \in \Vec{s_i}, \text{unstable}(st) \\ \m{frozen}(c) \\
+    \tctx_0, p : [\alpha_i], \Phi|_p, f \vdash c \rightarrow \tctx_a, p : \sigma_a, \Phi_a, C_a, f \\
+    \alpha_o = \m{top}(\sigma_a) \\ \Vec{s_o} = \m{solve}(\Phi_a|_{\alpha_o}) \\
+    \forall st \in \Vec{s_o}, \text{stable}(st) \\
+    M_{tid} = \{x \mapsto \m{top}(\m{stack}(\pctx(x))) \mid x \in \dom(\pctx) \setminus \{p\}\} \\
+    \pctx' = \pctx[p : \m{cap}(\alpha_c :: \pctx[p],tid)] \\
+    \Phi' = \Phi \land \Phi_a \land \alpha_c = \m{Visited}(\sigma_a,\Phi_a) \\
+    C_s = \max_{st \in \Vec{s_i}} C_{\text{spawn}}(p,st,f) \\
+    C' = C_s + f(\m{cost}(\pctx \setminus p) + \beta) + C_a[\beta \mapsto \beta + \beta_{tid}]
+    }
+    { \tctx, \pctx, \Phi, f \vdash \text{let } tid = \text{async}(p)\ \{c\} \rightarrow
+    \tctx[tid : (p,\alpha_o,M_{tid},\beta_{tid})], \pctx', \Phi', C', f
+    }
 
-\inferrule*[left=T-Await-Timeout]
-{
-\tctx(tid) = (p: \Vec{s_o}, q_a, f_a) \\ \pctx(p) = \m{cap}(\Vec{s_i}, tid') \\ tid' = tid \\ \tctx, \pctx[p: \Vec{s_i}], f \vdash c_{fb} \rightarrow \tctx_{fb}, \pctx_{fb}, f_{fb}, q_{fb} \\ \pctx_{fb}(p) = \Vec{s_{fb}} \\  \forall s \in \Vec{s_{fb}}, \text{stable}(s) \\ q_t = n * (\m{cost}(\pctx \setminus p) + \m{cost}(\cdot) + C_{\text{unstable}}(p : \Vec{s_i})) \\ q = \max(q_a, q_{fb} + q_t) \\ \pctx'' = \pctx[p : \Vec{s_{fb}} \cup \Vec{s_o}] \\ \tctx' = (\tctx \cup \tctx_{fb}) \setminus tid \\ n > 0
-}
-{
-\tctx, \pctx, f \vdash \text{await } tid \text{ timeout[n]} \ \{c_\text{fb}\} \rightarrow \tctx', \pctx'', q, \max(f, f_a, f_\text{fb})
-}
+    \inferrule*[left=T-Await-Timeout]
+    { \tctx(tid) = (p,\alpha_o,M_{tid},\beta_{tid}) \\ \pctx(p) = \m{cap}(\alpha_c :: \sigma,tid) \\ n > 0 \\
+    \Vec{s_a} = \m{solve}(\Phi|_{\alpha_c}) \\ \alpha_t \text{ fresh} \\
+    \tctx_0 = \tctx \setminus tid \\ \pctx_r = \pctx[p : \alpha_o :: \alpha_c :: \sigma] \\
+    \pctx_t = \pctx[p : \alpha_t :: \alpha_c :: \sigma] \\ \Phi_t = \Phi \land \alpha_t = \Vec{s_a} \\
+    \tctx_0, \pctx_t, \Phi_t, f \vdash c_\text{fb} \rightarrow \tctx_\text{fb}, \pctx_\text{fb}, \Phi_\text{fb}, C_\text{fb}, f_\text{fb} \\
+    \m{sameThreads}(\tctx_0,\tctx_\text{fb}) \\
+    \alpha_\text{fb} = \m{top}(\pctx_\text{fb}(p)) \\
+    \forall st \in \m{solve}(\Phi_\text{fb}|_{\alpha_\text{fb}}), \text{stable}(st) \\
+    C_\text{timeout} = (n+f)(\m{cost}(\pctx) + \beta) \\ C' = C_\text{timeout} + C_\text{fb} \\
+    \Phi,\Phi_\text{fb},\cdot \vdash \pctx_r \uplus \pctx_\text{fb} = \pctx'',\Phi_r \\
+    \Phi'' = \Phi_r \land \beta_{tid} \geq \m{cost}_{tid}(\pctx,\Phi,M_{tid}) \\
+    \tctx' = \tctx_0 \cap \tctx_\text{fb}
+    }
+    { \tctx, \pctx, \Phi, f \vdash \text{await } tid \text{ timeout}[n] \ \{c_\text{fb}\} \rightarrow
+    \tctx', \pctx'', \Phi'', C', \max(f, f_\text{fb})
+    }
 
-\inferrule*[left=T-Transition-Unstable]
-{
-\tctx, \pctx \vdash x : \rho \\ \text{unstable}(st) \\ \pctx(x) = \Vec{s} \\ \forall st' \in \Vec{s}, st' \leq st \\ \Vec{st^+} = st \cup \text{HWReach}(st) \\ \pctx'[x] = \Vec{st^+} \\ q = \max(\m{cost}(st', st^+)) + \m{cost}(\pctx \setminus x) + \m{cost}(\cdot)
-}
-{
-\tctx, \pctx, f \vdash \text{transition}(x, st) \rightarrow \tctx, \pctx', q, f
-}
+    \inferrule*[left=T-Transition-Unstable]
+    { \tctx, \pctx, \Phi \vdash x : \rho \\ \text{unstable}(st) \\ \pctx(x) = \alpha_0 :: \sigma \\
+    \alpha_1 \text{ fresh} \\ \Vec{st}^+ = \m{HWClose}(\{st\}) \\
+    \Phi' = \Phi \land \alpha_0 \leq st \land \alpha_1 = \Vec{st}^+ \\
+    \pctx'[x] = \alpha_1 :: \pctx[x] \\
+    C' = C(x : (\alpha_0, st), f) + f(\m{cost}(\pctx \setminus x) + \beta)
+    }
+    { \tctx, \pctx, \Phi, f \vdash \text{transition}(x, st) \rightarrow \tctx, \pctx', \Phi', C', f
+    }
     \end{mathpar}
     \caption{Async Typing Rules}
     \label{fig:async_rules}
