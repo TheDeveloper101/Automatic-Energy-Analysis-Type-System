@@ -162,25 +162,39 @@ In order to derive tighter cost bounds across function calls, we utilize state i
 \[
 \begin{array}{lcll}
      \textit{Constraints} & \Phi & \bnfdef & \varphi, \Phi \bnfalt \cdot  \\
-    \textit{State Constraints} & \varphi & \bnfdef & \alpha = \Vec{st} \bnfalt \alpha \leq st \bnfalt \alpha \hookrightarrow st \bnfalt \alpha \subseteq \Vec{st} \bnfalt \varphi_1 \wedge \varphi_2 \bnfalt \varphi_1 \vee \varphi_2 \\
-    \textit{Peripheral State Context} & \pctx & \bnfdef & p : [\alpha], \pctx \bnfalt \cdot
+    \textit{State Constraints} & \varphi & \bnfdef & \alpha = \Vec{st} \bnfalt \alpha \leq st \bnfalt \alpha \hookrightarrow st \bnfalt \alpha \subseteq \Vec{st} \\ & & & \bnfalt \m{accepts}(g,\alpha) \bnfalt \varphi_1 \wedge \varphi_2 \bnfalt \varphi_1 \vee \varphi_2 \\
+    \textit{State Stack} & \sigma & \bnfdef & \alpha :: \sigma \bnfalt \cdot \\
+    \textit{Peripheral State Context} & \pctx & \bnfdef & p : \sigma, \pctx \bnfalt \cdot
 \end{array}
 \]
 
-When reporting the cost with state inference, we report using a cost expression syntax to reflect that the cost depends on both the peripheral state and the clock speed. The set of possible cost expressions can be found in \autoref{fig:cost_expressions}. Non-concrete costs are produced prior to a state inference solution, and then concretized once a solution has been found.
+We now associate each peripheral with a stack of state variables. We write $\m{top}(\alpha :: \sigma)=\alpha$ for the variable representing the current state and $+\!\!+$ for stack concatenation, with the most recent state on the left. Earlier variables remain available since previously generated cost expressions can still refer to them.
+
+We use the cost expressions in \autoref{fig:cost_expressions} to account for peripherals whose states are not yet known. The clock argument in $C(\_,f)$ already scales the corresponding cost by $f$. In particular, $C(\beta,f)$ charges the ambient background cost $\beta$ for one step at clock $f$.
 
 \begin{figure}
 \[
 \begin{array}{lcll}
      \text{Cost expression} & \epsilon  \bnfdef & C(f) & \text{(command cost)} \\ & \bnfalt & C(p : st, f) & \text{(state cost)} \\ & \bnfalt & C(p : (st, st'), f) & \text{(transition cost)} \\ & \bnfalt & C(p : (\alpha, st), f) & \text{(non-concrete transition cost)} \\
-     & \bnfalt & C(p : \alpha, f) & \text{(non-concrete cost)} \\ & \bnfalt & \epsilon_1 + \epsilon_2 & \text{(plus)} \\ & \bnfalt & \m{max}(\epsilon_1, \epsilon_2) & \text{(max)} \\ & \bnfalt & C[\alpha \mapsto st] & \text{(concretization)}
+     & \bnfalt & C(p : \alpha, f) & \text{(non-concrete cost)} \\ & \bnfalt & \epsilon_1 + \epsilon_2 & \text{(plus)} \\ & \bnfalt & \m{max}(\epsilon_1, \epsilon_2) & \text{(max)} \\ & \bnfalt & C(\beta,f) & \text{(ambient cost)} \\
+     & \bnfalt & \epsilon[\alpha \mapsto \Vec{s}] & \text{(concretization)} \\
+     & \bnfalt & \epsilon[\beta \mapsto b] & \text{(ambient cost substitution)} \\
+     \text{Unscaled background cost} & b \bnfdef & 0 \bnfalt \beta \bnfalt C(p:st,1) \bnfalt C(p:\alpha,1) \bnfalt b_1 + b_2
 \end{array}
 \]
 \caption{Cost Expression Syntax}
 \label{fig:cost_expressions}
 \end{figure}
 
-Importantly, we update the peripheral state context to be a map between a peripheral, and it's stack of state variables. State variables are similar to type variables in that they represent unknown states, and we collect constraints on each state variable to then solve for. The top of each peripheral’s stack represents its current state. Earlier variables remain available because previously generated cost expressions can still refer to them. For example, if $\alpha$ is the current state variable for $p$, then $\mathsf{transition}(p,st)$ requires a stable target and adds the constraint $\alpha\le st$. It pushes a fresh variable $\alpha'$ with $\alpha'=st$ and records the transition charge $C(p:(\alpha,st))$. A downgrade instead requires $\alpha\hookrightarrow st$ and updates the stack in the same way. The target state is known immediately, so subsequent commands can use $st$ even while the transition charge still depends on $\alpha$.
+A state variable can represent several possible states, for example after a branch. When $\m{solve}(\Phi|_\alpha)$ returns a nonempty set $\Vec{s}$, we concretize each charge by taking the maximum over the possible source states.
+\[
+\begin{aligned}
+C(p:\alpha,f)[\alpha \mapsto \Vec{s}] &= \max_{s \in \Vec{s}} C(p:s,f) \\
+C(p:(\alpha,st),f)[\alpha \mapsto \Vec{s}] &= \max_{s \in \Vec{s}} C(p:(s,st),f) \\
+\m{cost}(\pctx,f) &= \sum_{p \in \dom(\pctx)} C(p:\m{top}(\pctx(p)),f)
+\end{aligned}
+\]
+We write $\m{cost}(\pctx)$ for $\m{cost}(\pctx,1)$. We use this unscaled cost when passing the caller's background cost to a function, since the clock can change within the function.
 
 \begin{figure}
 \small
@@ -191,7 +205,8 @@ Importantly, we update the peripheral state context to be a map between a periph
 \tctx,\pctx,\Phi, f \vdash c_1 \rightarrow \tctx_1,\pctx_1,\Phi_1, C_1, f_1 \\
 \tctx,\pctx,\Phi, f \vdash c_2 \rightarrow \tctx_2, \pctx_2, \Phi_2, C_2, f_2 \\
 \tctx^* = \tctx_1 \cap \tctx_2 \\
-\pctx^*, \Phi^* = \pctx_1 \uplus \pctx_2 \\ C^* = \m{max}(C_1(f_1), C_2(f_2)) + C_e + \m{cost}(\pctx) + C(\beta, f) \\ f^* = \max(f_1, f_2)
+\Phi_1,\Phi_2,\cdot \vdash \pctx_1 \uplus \pctx_2 = \pctx^*,\Phi^* \\
+C^* = \m{max}(C_1,C_2) + C_e(f) + \m{cost}(\pctx,f) + C(\beta,f) \\ f^* = \max(f_1, f_2)
 }
 {
 \tctx,\pctx,\Phi, f \vdash
@@ -203,9 +218,9 @@ Importantly, we update the peripheral state context to be a map between a periph
 \inferrule*[left=T-Transition]
 {
 \tctx, \pctx, \Phi \vdash x : \rho \\
-\pctx(x) = \alpha_0 \\ 
+\pctx(x) = \alpha_0 :: \sigma \\
 \alpha_1 \text{ fresh} \\
-\Phi' = \Phi \land \alpha_0 \leq st \land \alpha_1 = st \\ \pctx'[x] = \alpha_1 :: \pctx[x] \\ C' = C(x : (\alpha_0, st), f) + \m{cost}(\pctx \setminus x) + C(\beta, f) \\ \text{stable}(st)
+\Phi' = \Phi \land \alpha_0 \leq st \land \alpha_1 = st \\ \pctx'[x] = \alpha_1 :: \pctx[x] \\ C' = C(x : (\alpha_0, st), f) + \m{cost}(\pctx \setminus x,f) + C(\beta,f) \\ \text{stable}(st)
 }
 {
 \tctx,\pctx,\Phi, f \vdash \text{transition}(x, st) \rightarrow \tctx,\pctx',\Phi', C', f
@@ -213,30 +228,31 @@ Importantly, we update the peripheral state context to be a map between a periph
 
 \inferrule*[left=T-FunDecl]
 {
-\alpha_i \text{ fresh} \\
-\pctx = p : [\alpha_i], \beta : \text{amb} \\
-\tctx, x : \tau_1, \pctx, \cdot, f \vdash c \rightarrow \tctx_f, \pctx_f,\Phi_f, C, f_f \\
-\pctx_f(p) = H_f \mathbin{+\!\!+} [\alpha_i] \\ \alpha_o = \m{top}(\pctx_f(p)) \\
-\vec{s_1} = \m{solve}(\Phi_f|_{\alpha_i}) \\ \forall s \in \vec{s_1}, \text{stable}(s) \lor \forall s \in \vec{s_1}, \text{unstable}(s) \\ 
-\vec{s_2} = \m{solve}(\Phi_f|_{\alpha_o}) \\ \forall s \in \vec{s_2}, \text{stable}(s) \\
- \tctx_f, \pctx_f, f_f \vdash e: \tau_2, C_r(f_f) \\ \tau_f = \tau_1 \rightarrow \tau_2 \\ C_f = C + C_r(f_f) \\ \tctx'' = \tctx[f \mapsto (\tau_f, C_f, \Phi_f, H_f, \alpha_i, \vec{s_1}, \vec{s_2}, f_f)]
+g \notin \dom(\tctx) \\ \alpha_i \text{ fresh} \\ \pctx_g = [p : [\alpha_i]] \\
+\tctx_g = \tctx|_{\mathrm{fun}}[x:\tau_1] \\ f,\beta \text{ arbitrary} \\
+\tctx_g,\pctx_g,\cdot,f \vdash c \rightarrow \tctx_b,\pctx_b,\Phi_g,C_b,f_b \\
+\pctx_b(p) = H_g \mathbin{+\!\!+} [\alpha_i] \\
+\tctx_b,\pctx_b,f_b \vdash e : \tau_2,C_r(f_b) \\
+C_g(f,\beta) = C_b + C_r(f_b) + \m{cost}(\pctx_b,f_b) + C(\beta,f_b) \\
+f_g(f) = f_b \\ \tau_g = \tau_1 \rightarrow \tau_2 \\
+\tctx' = \tctx[g \mapsto (\tau_g,C_g,\Phi_g,H_g,\alpha_i,f_g)]
 }
 {
-\tctx \vdash \text{fn } f(x, p) \ \{c; ret := e\} : \tau_f, \tctx''
+\tctx \vdash \text{fn } g(x,p) \ \{c; ret := e\} : \tau_g,\tctx'
 }
 
 \inferrule*[left=T-Call]
 {
-\tctx(g) = \tau_1 \rightarrow \tau_2, C_f, \Phi_f, H_f, \alpha_i, \vec{s_1}, \vec{s_2}, f' \\
-\alpha = \m{top}(\pctx(p)) \\
-\vec{s} = \m{solve}(\Phi_f|_{\alpha_i} \land \Phi|_{\alpha} \land (\alpha_i = \alpha)) \\ \Vec{s} \subseteq \Vec{s_1} \\ 
-\tctx,\pctx, f \vdash e : \tau_1, C_a(f) \\
-\pctx'[p] = H_f[\alpha_i \mapsto \alpha] \mathbin{+\!\!+} \pctx[p] \\
-\Phi' = \Phi \land \Phi_f[\alpha_i \mapsto \alpha] \land \alpha \subseteq \vec{s_1} \\
-C' = C_a(f) + C_f[\alpha_i \mapsto \Vec{s}][\beta \mapsto \pctx \setminus p]
+\tctx(g) = (\tau_1 \rightarrow \tau_2,C_g,\Phi_g,H_g,\alpha_i,f_g) \\
+\pctx(p) = \alpha :: \sigma \\ x \notin \dom(\pctx) \\
+\Vec{s} = \m{solve}(\Phi|_\alpha) \\ \m{accepts}(g,\Vec{s}) \\
+\tctx,\pctx,f \vdash e : \tau_1,C_a(f) \\
+\pctx'[p] = H_g[\alpha_i \mapsto \alpha] \mathbin{+\!\!+} \pctx[p] \\
+\Phi' = \Phi \land \Phi_g[\alpha_i \mapsto \alpha] \\ \beta' = \beta + \m{cost}(\pctx \setminus p) \\
+C' = C_a(f) + \m{cost}(\pctx,f) + C(\beta,f) + C_g(f,\beta')[\alpha_i \mapsto \Vec{s}]
 }
 {
-\tctx,\pctx,\Phi, f \vdash \text{let } x = g(e, p) \rightarrow \tctx[x : \tau_2],\pctx',\Phi', C', f'
+\tctx,\pctx,\Phi,f \vdash \text{let } x = g(e,p) \rightarrow \tctx[x:\tau_2],\pctx',\Phi',C',f_g(f)
 }
 \end{mathpar}
     
@@ -244,9 +260,15 @@ C' = C_a(f) + C_f[\alpha_i \mapsto \Vec{s}][\beta \mapsto \pctx \setminus p]
     \label{fig:state_inference_rules}
 \end{figure}
 
-We present selected typing rules for state inference in \autoref{fig:state_inference_rules}. The rule for \texttt{transition} and \texttt{downgrade} statements are essentially the same, so we only present the transition rule. As mentioned previously, when performing a transition, we add the constraint $\alpha \leq st$ where $\alpha$ is the current state variable. Then we create a new state variable $\alpha'$ which refers to the state after the transition, and push it to the top of the peripheral's stack, along with adding the constraint $\alpha' = st$. Then the cost expression that is generated is the cost of the transition, along with the relevant background costs. For branching, we simply take the maximum of the two branches, and add the background cost incurred while evaluating the guard. Importantly, peripheral contexts and constraints are joined together. The formal definition is deferred to the appendix, but the intuition is that since we cannot determine statically which branch will be taken, we must always remain in a consistent state. This means both sides of the branch must only modify the peripheral in a way that it will remain consistent regardless of the choice made. For function declarations, we type the body based on the function arguments and provided peripheral $p$, and collect constraints. Then we solve for the necessary states that $p$ must be in for the body to be well-typed, as well as solve for the states that $p$ will be in after the function completes. Since a function can be called in a context where peripherals beyond $p$ are active, we must also consider the background cost of any such peripherals as well. We store the function's type, cost, and clock summary along with its input and output states, the constraints $\Phi_f$, and the stack of state variables $H_f$ pushed during the call. Here, $+\!\!+$ denotes stack concatenation with the top of the stack on the left. We leave the entry variable $\alpha_i$ out of $H_f$ since the caller already has an entry for this state.
+We present selected typing rules for state inference in \autoref{fig:state_inference_rules}. Both branches of an \texttt{if} start at the same clock $f$, so $C_1$ and $C_2$ already account for the clock at each step. We take the maximum of these costs and add the cost of evaluating the guard, including the background cost of the peripherals. We join the two stacks for each peripheral by keeping their common history and introducing a fresh variable for the possible current states. The join retains the intermediate states from both branches, even when only one branch changes the peripheral. We defer the formal definition of the join to the appendix.
 
-At each function call, we use a fresh copy of the state variables in the function summary, renaming them consistently throughout the stack, constraints, and cost expression. We substitute the caller's current state variable $\alpha$ for $\alpha_i$ in the stack and constraints, and prepend $H_f$ to the caller's stack. For example, in \autoref{fig:concretization-and-inference}, the call to \texttt{log\_data} adds $[\texttt{Off} :: \texttt{Measure}]$ to $[\texttt{Idle} :: \texttt{Off}]$, preserving the intermediate \texttt{Measure} state. If the function makes no state changes, $H_f$ is empty and the caller's stack is unchanged. We use the states inferred at the call site and the other peripherals in scope to instantiate the function's cost.
+The rules for \texttt{transition} and \texttt{downgrade} differ only in the constraint on the source state. A transition requires $\alpha_0 \leq st$, whereas a downgrade requires $\alpha_0 \hookrightarrow st$. The constraint must hold for every possible source state. In either case we push a fresh variable $\alpha_1$ with $\alpha_1=st$ onto the stack. This allows us to use the target state immediately while leaving the transition cost in terms of $\alpha_0$.
+
+For a function declaration, we type the body with the previously declared functions, the argument $x$, and the peripheral $p$ in an unknown entry state $\alpha_i$. We store the constraints $\Phi_g$ and the stack $H_g$ of variables pushed by the body. The cost summary $C_g(f,\beta)$ includes the cost of evaluating the return expression and the background cost incurred at the body's exit clock $f_g(f)$.
+
+At a call we first solve for the caller's possible states $\Vec{s}$ using only the caller's constraints. We write $\m{accepts}(g,\Vec{s})$ when $\Vec{s}$ is nonempty and the body and return expression of $g$ typecheck with $p$ initially in the entire set $\Vec{s}$. In particular, checking each state separately can miss a restriction that arises when we join branches. If $\alpha$ still depends on the entry state of the enclosing function, we defer the two premises involving $\Vec{s}$. We record $\m{accepts}(g,\alpha)$ in $\Phi'$ and rename $\alpha_i$ to $\alpha$ in the cost expression. Once the caller's states are known, we check the obligation before applying the callee's constraints so that they cannot exclude an invalid caller state.
+
+At each function call, we use a fresh copy of the state variables in the function summary, renaming them consistently throughout the stack, constraints, and cost expression. We substitute the caller's current state variable $\alpha$ for $\alpha_i$ in the stack and constraints, and prepend $H_g$ to the caller's stack. For example, in \autoref{fig:concretization-and-inference}, the call to \texttt{log\_data} adds $[\texttt{Off} :: \texttt{Measure}]$ to $[\texttt{Idle} :: \texttt{Off}]$, preserving the intermediate \texttt{Measure} state. If the function makes no state changes, $H_g$ is empty and the caller's stack is unchanged. We charge the argument evaluation at the caller's clock and pass the background cost of all peripherals other than $p$, including the caller's ambient cost $\beta$, to $g$.
 
 \subsection{Asynchronous Peripheral Support}
 
@@ -255,13 +277,16 @@ To support asynchronous peripherals, we extend our language to include two new c
 \[
 \begin{array}{lcll}
 \text{Commands: }c & \bnfdef & \dots \\ 
-  & \bnfalt &\text{let } tid = \text{async}(p) \ \{c\} & \text{(async peripheral operation)} \\ & \bnfalt & \text{await } tid \text{ timeout } \{c_\text{fb}\} & \text{(await)} 
+  & \bnfalt &\text{let } tid = \text{async}(p) \ \{c\} & \text{(async peripheral operation)} \\ & \bnfalt & \text{await } tid \text{ timeout}[n] \ \{c_\text{fb}\} & \text{(await)}
 \end{array}
 \]
 
-We model asynchronous peripheral operations using an async/await syntax. An async call represents the asynchronous operation that a peripheral will perform. The await will block the main execution thread until either the asynchronous task successfully completes or a timeout is triggered, in which case the asynchronous task is discarded and a fall-back routine is executed instead. We chose this syntax as it allows for accurate modeling of the hardware-software concurrency exhibited by asynchronous peripherals. In order to provide accurate bounds for the cost of this asynchronous operation, we need to have an overall bound on the runtime of the task. While this might seem like a strong restriction, deriving timeout bounds for asynchronous tasks is possible and done in prior WCEC works. \cite{woca}. \sai{im pretty sure other ones do this as well i just dont remember off the top of my head.} 
+As we saw in \autoref{fig:async-example}, the processor can compute a checksum while the temperature sensor performs a conversion. We use $\texttt{async}(p)$ to start an operation on $p$ and bind the resulting handle to $tid$. The operation \textit{captures} $p$, so the main program can continue executing but cannot use $p$ until it awaits $tid$. The \texttt{await} command blocks until the operation completes or the timeout $n$ expires. In the latter case, we discard the remaining computation and execute the fallback $c_\text{fb}$. We require that every operation be awaited before the program terminates.
 
-Since asynchronous peripherals are controlled by hardware, their state can be changed without specifying software. We follow Abacus and separate such states as \textit{unstable} states, meaning there is at least one hardware-controlled transition from the state. Otherwise if all transitions to and from the state are controlled by software, it is considered \textit{stable}. Since the hardware could potentially produce additional transitions to the peripheral state, we introduce a new function \texttt{HWReach($st$)} which calculates the set of hardware reachable states a peripheral can be in from a starting state $st$. For standard transition/downgrade commands, we require the target to be stable, but for unstable states we define a separate variant  where the cost is taken as the most expensive possible transition that can be performed to ensure soundness. We present checking versions of the typing rules for both new constructs as well as the unstable state variant of transition statements in \autoref{fig:async_rules}. The state inference versions of these rules are deferred to the appendix. 
+There are two background costs to consider. While the main program executes, we need to know which states the captured peripheral can be in. Similarly, while the asynchronous body executes, we need to know which states the other peripherals can be in. We use the stacks of state variables introduced in the previous subsection to answer both questions. We present the state inference rules for asynchronous operations in \autoref{fig:async_rules}.
+
+\paragraph{Transitions to Unstable States}
+Recall that a state is \textit{unstable} if hardware can initiate a transition out of it. We write $\m{HWClose}(S)$ for the set of states reachable from $S$ by zero or more hardware transitions. As with a transition to a stable state, \textsc{T-Transition-Unstable} requires that we can transition to $st$ from every possible source state. We charge the transition to $st$, but associate the fresh state variable $\alpha_1$ with $\m{HWClose}(\{st\})$. For example, on line 3 of \autoref{fig:async-example}, we charge the transition from \texttt{Idle} to \texttt{Warmup}, even though the sensor may have already reached \texttt{Conv} by the time we execute line 4.
 
 \begin{figure}
     \small
@@ -315,7 +340,39 @@ Since asynchronous peripherals are controlled by hardware, their state can be ch
     \label{fig:async_rules}
 \end{figure}
 
-The key things to note about asynchronous operations is that they are \textit{peripheral-capturing}. We represent this by creating a $tid$ to represent a concurrent computation, and having it remove the peripheral from scope. This is because while a peripheral is operating asynchronously, we do not want to call API functions that use it. In many RTOS implementations, attempting to call an API function while a peripheral is performing an asynchronous operation typically results in the function returning with a "busy" error code. By requiring asynchronous operations capture their peripherals, we can prevent such function calls from being made. 
+\paragraph{Capturing a Peripheral}
+In \textsc{T-AsyncFun}, we first solve for the possible states $\Vec{s_i}$ of $p$. We require that all of these states are unstable and that $\Vec{s_i}$ is closed under hardware transitions. We then typecheck the body $c$ with just the peripheral $p$ and its current state variable $\alpha_i$. Here $\tctx_0$ contains the caller's variables and function signatures, excluding pending threads. We write $\m{frozen}(c)$ when neither $c$ nor any function it calls changes the clock or spawns another thread. While an operation is pending, the main program must also leave the clock unchanged and may only call frozen functions.
 
-To account for the cost soundly while in an unstable state, each peripheral is charged the most expensive state that it could be in while in an unstable state. While this will necessarily produce an overestimate for the duration of an asynchronous operation, this is necessary in order to ensure that we account for all possible hardware behaviors. We show later in Theorem \ref{thm:slack-decomposition} that we are able to identify the precise locations of such overapproximation for each derived bound. 
-\paragraph{New Typing Rules} We describe the new typing rules shown in \autoref{fig:async_rules}. The unstable variant of the transition command is similar to the stable variant in that it checks that the target state to transition to is legal. The primary difference is in the cost accounting, where the cost that is reported is the most expensive possible transition. We represent asynchronous operations as local anonymous function declarations that are immediately passed to a scheduler to be run. To ensure that such operations are well formed, the rule requires that they can only be declared when the peripheral is already in an unstable state. Additionally, we want to ensure that control is passed back to the software once the asynchronous operation has completed, so we require the output states are all stable. Finally, we derive a cost for the body of the asynchronous operation, and add the cost of spawning a new thread, along with the background cost. Once the cost has been accounted for, we set the peripheral as captured to ensure that no commands in the main thread attempt to use the peripheral. The last new rule is for awaiting an asynchronous operation. The key challenge here is ensuring that the interaction between the timeout and the asynchronous operation is handled soundly. We account for this by accounting for the largest possible background cost that can occur while waiting for the timeout, and then scale by the timeout. Then we take the maximum of the fallback and timeout cost with the cost of executing the asynchronous operation. Additionally the rule checks that the thread that is being awaited actually exists and all output states from the fallback are stable. 
+Starting with $[\alpha_i]$ allows us to determine which states $p$ can visit during the operation without including states visited before the call. The top of the resulting stack $\sigma_a$ gives us the exit variable $\alpha_o$, whose possible states must all be stable. To account for the cost of $p$ while the main program executes, we use the entire stack.
+\[
+\m{Visited}(\sigma_a,\Phi_a) =
+\m{HWClose}\left(\bigcup_{\alpha \in \sigma_a}\m{solve}(\Phi_a|_\alpha)\right)
+\]
+We associate a fresh variable $\alpha_c$ with this set and push it onto the caller's stack for $p$. The entry $\m{cap}(\alpha_c :: \pctx[p],tid)$ prevents the main program from using $p$ while still allowing us to charge its maximum background cost. In our example, $\alpha_c$ represents \texttt{Warmup}, \texttt{Conv}, and \texttt{Ready}. We include \texttt{Ready} since the conversion may finish before the call to \texttt{checksum} returns.
+
+\paragraph{Background Costs During an Asynchronous Operation}
+We charge the cost of spawning the operation $C_s$, the background cost of the other peripherals during this step, and the cost of the body $C_a$. The body may have already performed work by the time a timeout occurs, so we include its cost even when the fallback executes.
+
+At spawn, we do not yet know how the main program will use the other peripherals before reaching the \texttt{await}. As with function calls, we delay concretizing the part of the cost that depends on this information. We introduce a fresh variable $\beta_{tid}$ for the background cost of these peripherals and add it to the ambient cost $\beta$ passed to the body. For each other peripheral $x$, we store its current state variable in $M_{tid}(x)$.
+
+At await, we use $\m{since}$ to collect the state variables on the stack down to and including $M_{tid}(x)$. Including the saved variable accounts for peripherals whose state never changes. We write $\m{stack}(\sigma)=\sigma$ and $\m{stack}(\m{cap}(\sigma,tid))=\sigma$ so that we can also inspect the history of a peripheral captured by another operation.
+\[
+\begin{aligned}
+\m{since}(\alpha :: \sigma,\alpha) &= [\alpha] \\
+\m{since}(\alpha' :: \sigma,\alpha) &= \alpha' :: \m{since}(\sigma,\alpha)
+    \qquad \alpha' \neq \alpha \\
+\Vec{s_x} &= \m{Visited}(\m{since}(\m{stack}(\pctx(x)),M_{tid}(x)),\Phi) \\
+\m{cost}_{tid}(\pctx,\Phi,M_{tid}) &=
+    \sum_{x \in \dom(M_{tid})} \max_{st \in \Vec{s_x}} C(x:st,1)
+\end{aligned}
+\]
+For example, suppose a radio is in \texttt{Idle} when we spawn the operation, transitions to \texttt{Tx}, and returns to \texttt{Idle} before we await it. Looking only at the radio's state at spawn and await would miss the cost of transmitting. Since we retain the intermediate state variable, we take the maximum of the costs of \texttt{Idle} and \texttt{Tx}. In \autoref{fig:async-example}, the sensor is the only peripheral, so this sum is zero.
+
+We extend our constraints with $\beta_{tid} \geq \epsilon$. Each await of $tid$ contributes one such constraint, with $\epsilon$ given by $\m{cost}_{tid}$ on entry to the await. If two branches await the same operation, we retain both constraints and instantiate $\beta_{tid}$ with the maximum of the lower bounds.
+
+\paragraph{Awaiting an Asynchronous Operation}
+In \textsc{T-Await-Timeout}, we check that $tid$ captures $p$ and remove $tid$ from $\tctx$ to obtain $\tctx_0$. On success, we push the exit variable $\alpha_o$ onto the stack for $p$. On timeout, we do not know how far the operation has progressed. We therefore typecheck the fallback with a fresh variable $\alpha_t$ representing all states associated with $\alpha_c$. In our example, the downgrade to \texttt{Idle} must be legal from all three states, including \texttt{Ready}.
+
+We require that the fallback leaves $p$ in a stable state. We join the peripheral contexts and constraints from both outcomes and keep the variables available on both paths. The predicate $\m{sameThreads}$ ensures that the same pending operations, captures, and saved variables remain on both paths. We retain $\alpha_c$ in the history of $p$ so that an overlapping operation can still account for the states visited by $p$.
+
+Each waiting step advances time by $f$, so the last step can take us past the timeout $n$ by at most one tick. We bound the cost of waiting by $(n+f)(\m{cost}(\pctx)+\beta)$, including the cost of the captured peripheral. Since we already charged the body at spawn, the cost of the await is $C_\text{timeout}+C_\text{fb}$.

@@ -102,9 +102,9 @@ Because the program transitions to the \texttt{Idle} state, the inference algori
 To represent the cost of peripherals in an unknown state prior to concretization, we introduce two additional cost expressions. We use $C(p : \alpha)$ represents the cost of a peripheral being in an unknown state $\alpha$ and $C(p : (\alpha, st))$ to represent the cost of transitioning from an unknown state to a concrete one. Using this information, it allows us to derive the following cost bound for \texttt{main}: $C(\text{temp}: (\texttt{Off}, \texttt{Idle})) + C_l[\alpha_0 \mapsto \texttt{Idle}]$ where $C_l$ refers to the cost bound for \texttt{log\_data} derived earlier. At the very end of \texttt{main}, the temperature sensor stack is given by $[\texttt{Off} :: \texttt{Measure} :: \texttt{Idle} :: \texttt{Off}]$, where the latter two states come from analyzing \texttt{log\_data()}.
 
 \subsection{Asynchronous Operations}
-As mentioned in Section 2, embedded systems commonly exhibit hardware-software concurrency. The primary difficulty with this is that the state of peripherals can be changed by hardware \textit{automatically} and in a manner that is invisible to software. This provides an immediate challenge as such a change can potentially violate invariants that Heliod depends on to ensure peripheral's are used correctly and the cost analysis is accurate. In order to deal with this, we follow Abacus \cite{abacus} and define a separation between peripheral states. We have \textit{stable} states which are states where all of the incoming and outgoing transitions are governed by software. Any state that has \textit{at least} one transition governed by hardware is marked as \textit{unstable}. This means that if a peripheral is in an unstable state, it can transition from it at any time, even without needing to notify software. 
+As mentioned in Section 2, hardware can change the state of a peripheral while the processor executes unrelated code. We follow Abacus \cite{abacus} and call a state \textit{unstable} if it has at least one outgoing transition controlled by hardware. Otherwise, we call it \textit{stable}.
 
-We use \texttt{async/await} syntax to represent the hardware-software concurrency exhibited by unstable states. Furthermore, we require that such operations are \textit{peripheral capturing}, meaning the peripheral is no longer available to the main program until the operation completes. This allows us to model the concurrency exhibited by peripherals as they will be able to perform their own operations while the main program executes. 
+We use \texttt{async/await} to model this interaction. An asynchronous operation \textit{captures} its peripheral, so the main program cannot use the peripheral again until it awaits the operation. In \autoref{fig:async-example}, this allows us to compute a checksum while the temperature sensor performs a conversion.
 
 \begin{figure}
 \small
@@ -115,21 +115,27 @@ We use \texttt{async/await} syntax to represent the hardware-software concurrenc
 1  & \texttt{fn sample(temp, buf) \{} & \\
 2  & \texttt{\ \,transition(temp, Idle)} & $\Ctr{temp}{Off}{Idle}$ \\
 3  & \texttt{\ \,transition(temp, Warmup)} & $\Ctr{temp}{Idle}{Warmup}$ \\
-4  & \texttt{\ \,let h = async(temp) \{} & $C_s$ \\
-5  & \texttt{\ \ \ transition(temp, Ready)} & $C_a$ \\ 6  & \texttt{\ \,\}} & \\
-7  & \texttt{\ \,let c = checksum(buf)} & $C_k + C_u$ \\ 8  & \texttt{\ \,await h timeout[5] \{} & $\max(C_a, C_t + C_f)$ \\ 9  & \texttt{\ \ \ downgrade(temp, Idle)} & $C_f$ \\
-10 & \texttt{\ \,\}} & $C_t$ \\
-11 & \texttt{\ \,match temp with} & \\
-12 & \texttt{\ \ \ | Ready -> let r = 1} & $C_v + \Cst{temp}{Ready}$ \\
-13 & \texttt{\ \ \ | Idle -> let r = 0} & $C_v + \Cst{temp}{Idle}$ \\
+4  & \texttt{\ \,let h = async(temp) \{} & $C_s + C_a$ \\
+5  & \texttt{\ \ \ transition(temp, Ready)} & \\
+6  & \texttt{\ \,\}} & \\
+7  & \texttt{\ \,let c = checksum(buf)} & $C_k(C_u)$ \\
+8  & \texttt{\ \,await h timeout[5] \{} & $C_t + C_f$ \\
+9  & \texttt{\ \ \ downgrade(temp, Idle)} & \\
+10 & \texttt{\ \,\}} & \\
+11 & \texttt{\ \,match temp with} & $C_m$ \\
+12 & \texttt{\ \ \ | Ready -> let r = 1} & \\
+13 & \texttt{\ \ \ | Idle -> let r = 0} & \\
 14 & \texttt{\}} & \\
 \hline
 \multicolumn{3}{|l|}{\begin{tabular}[t]{@{}l@{}}
-sample cost $ = \Ctr{temp}{Off}{Idle} + \Ctr{temp}{Idle}{Warmup} + C_s + C_k + C_u$ \\
-\quad $+\ \max(C_a, C_t + C_f) + \max(C_v + \Cst{temp}{Ready},\ C_v + \Cst{temp}{Idle})$ \\
-\quad where $C_a = \max(\Ctr{temp}{Warmup}{Ready}, \Ctr{temp}{Conv}{Ready})$ \\
-\quad $C_f = \max(\Ctr{temp}{Warmup}{Idle}, \Ctr{temp}{Conv}{Idle})$ \\
-\quad $C_u = \max(\Cst{temp}{Warmup}, \Cst{temp}{Conv})$, \ $C_t = 5\,C_u$
+sample cost $= \Ctr{temp}{Off}{Idle} + \Ctr{temp}{Idle}{Warmup}$ \\
+\quad $+\ C_s + C_a + C_k(C_u) + C_t + C_f + C_m$ \\
+\quad where $S_i = \{\texttt{Warmup},\texttt{Conv}\}$, \ $S_a = S_i \cup \{\texttt{Ready}\}$ \\
+\quad $C_s = \max_{s \in S_i} C_{\text{spawn}}(\text{temp},s,1)$ \\
+\quad $C_a = \max_{s \in S_i} C(\text{temp}:(s,\texttt{Ready}))$ \\
+\quad $C_u = \max_{s \in S_a} C(\text{temp}:s)$, \ $C_t = (5+1)C_u$ \\
+\quad $C_f = \max_{s \in S_a} C(\text{temp}:(s,\texttt{Idle}))$ \\
+\quad $C_m = \max_{s \in \{\texttt{Ready},\texttt{Idle}\}} (C_v + 2C(\text{temp}:s))$
 \end{tabular}} \\
 \hline
 \end{tabular}
@@ -137,6 +143,12 @@ sample cost $ = \Ctr{temp}{Off}{Idle} + \Ctr{temp}{Idle}{Warmup} + C_s + C_k + C
 \label{fig:async-example}
 \end{figure}
 
-In this example, we update the temperature sensor lattice to be the following states: [\texttt{Off}, \texttt{Idle}, \texttt{Warmup}, \texttt{Conv}, \texttt{Ready}] where \texttt{Off} < \texttt{Idle} < \texttt{Warmup} < \texttt{Conv} < \texttt{Ready}, and there are downgrade policies from \texttt{Warmup}, \texttt{Conv}, and \texttt{Ready} to \texttt{Idle} and from \texttt{Idle} to \texttt{Off}. The \texttt{sample()} function takes in a temperature sensor and a buffer passed in called \texttt{buf}. It then transitions the temperature sensor to the \texttt{Warmup} state and then asynchronously moves to the \texttt{Ready} state. While this asynchronous operation is occurring, the function calls \texttt{checksum()} on the buffer passed in, which already has a derived bound of $C_k$. Then once the \texttt{checksum()} function completes, the temperature sensor is awaited, and if timed out gets downgraded to idle. Finally, depending on the result of the asynchronous operation, we write either 1 or 0 to a variable. For simplicity's sake, we elide the state inference that is occurring in this example. 
+In this example, we extend the temperature sensor lattice to $\texttt{Off} < \texttt{Idle} < \texttt{Warmup} < \texttt{Conv} < \texttt{Ready}$. The sensor can downgrade from \texttt{Warmup}, \texttt{Conv}, or \texttt{Ready} to \texttt{Idle}, and from \texttt{Idle} to \texttt{Off}. We assume that the sensor starts in \texttt{Off}, that it is the only peripheral, and that the clock remains at $1$. We omit the clock argument from state and transition costs and give the cost of the body of \texttt{sample}.
 
-The interesting parts of the cost analysis have to do with the asynchronous call and await. When a peripheral is used asynchronously, we calculate it's cost separately. Then, since we require all asynchronous operations to be awaited, we perform the actual calculation for the cost there. At an await command, Heliod will take the maximum of performing the asynchronous commands and waiting for the timeout to trigger followed by code that runs if the timeout is triggered. For any commands in between the asynchronous call and the await, the captured peripheral is charged by taking the maximum possible cost across all of it's hardware reachable states. This is because we cannot guarantee the peripheral actually completes execution until the await. Finally, we require that at the end of the asynchronous operation that the peripheral returns to a stable state. This ensures that subsequent peripheral charges are charged accurately, and prevents the peripheral from potentially changing underneath of software. 
+On line 3, we charge the transition from \texttt{Idle} to \texttt{Warmup}. Hardware can move the sensor into \texttt{Conv} and return it to \texttt{Warmup} if it needs to retry the conversion. As a result, the sensor can be in either state when we spawn the asynchronous operation. On line 4, we charge both the cost of spawning the operation $C_s$ and the cost $C_a$ of transitioning to \texttt{Ready} from either possible source state.
+
+While \texttt{checksum} executes, the sensor may still be in \texttt{Warmup} or \texttt{Conv}, or it may have already reached \texttt{Ready}. We therefore take the maximum background cost $C_u$ over all three states. We write $C_k(b)$ for the cost of the entire call to \texttt{checksum} with background cost $b$ per step, including the steps that evaluate the argument and return the result. For example, if the call takes $k$ steps, the sensor contributes $kC_u$ to $C_k(C_u)$.
+
+On line 8, we wait for the operation to finish or for the timeout to expire. The operation may have already performed work before timing out, so we retain the charge $C_a$ from line 4 and add the waiting bound $C_t$ and fallback cost $C_f$. Heliod allows one additional clock tick for the last waiting step to cross the timeout, giving $(5+1)C_u$ here. This bound is conservative since five unit ticks suffice. The fallback must also handle \texttt{Ready} since the transition may have taken place before completion is recorded.
+
+After the await, the sensor is in \texttt{Ready} on success and \texttt{Idle} on timeout. In each arm we charge the sensor for two steps, one to inspect its state and one to write to \texttt{r}. We take the maximum of the two arm costs to obtain $C_m$.
